@@ -64,5 +64,5 @@ export function setBotLang(lang) {
   const db = getDb();
   db.lang = lang;
   saveDb
-  (db);
-    }
+    (db);
+          }
