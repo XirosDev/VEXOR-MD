@@ -180,5 +180,5 @@ export async function handleGroupParticipants(sock, { id, participants, action }
       }
     });
   }
-  }
-  
+}
+      
