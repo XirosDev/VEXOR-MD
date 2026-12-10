@@ -77,5 +77,8 @@ async function startVexor() {
   });
 }
 
-sta
-  rtVexor();
+startVexor();
+
+// ---- fin du fichier (ne rien ecrire sous cette ligne) ----
+// ---- fin du f
+        ichier ----
