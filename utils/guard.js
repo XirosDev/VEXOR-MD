@@ -1,12 +1,46 @@
-import { getGroupConfig } from './db.js';
+import { getGroupConfig, setGroupConfig } from './db.js';
 import { toBoldSmallCaps, formatBox } from './font.js';
 import { logger } from './logger.js';
 
 // ─────────────────────────────────────────────
-//  Détection des liens (http, www, invitations, wa.me, t.me, chaînes WhatsApp...)
+//  Détection des liens
+//  (http/https, www, invitations WhatsApp, wa.me, t.me, domaines courants...)
 // ─────────────────────────────────────────────
-const LINK_REGEX =
-  /(?:https?:\/\/|www\.)\S+|\b(?:chat\.whatsapp\.com|whatsapp\.com\/channel|wa\.me|t\.me|telegram\.me|discord\.gg|bit\.ly)\/\S+/i;
+const TLDS =
+  'com|net|org|io|me|co|xyz|gg|tv|app|link|info|fr|tk|cc|ly|to|site|online|shop|store|club|top|vip|dev';
+
+const LINK_SOURCE =
+  String.raw`(?:https?:\/\/|www\.)\S+` +
+  String.raw`|\b(?:chat\.whatsapp\.com|whatsapp\.com\/channel|wa\.me|t\.me|telegram\.me|discord\.gg|bit\.ly)\/\S+` +
+  String.raw`|(?<![@\w-])(?:[a-z0-9-]+\.)+(?:${TLDS})\b(?:\/\S*)?`;
+
+const LINK_REGEX = new RegExp(LINK_SOURCE, 'i');
+const LINK_REGEX_ALL = new RegExp(LINK_SOURCE, 'gi');
+
+// "https://www.YouTube.com/xyz?a=1" -> "youtube.com" (on ne garde que le domaine)
+export function normalizeUrl(url = '') {
+  const cleaned = String(url)
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:https?|ftp):\/\//, '')
+    .replace(/^www\./, '');
+  return cleaned.split(/[/?#]/)[0].replace(/[.,;:!)]+$/, '');
+}
+
+export function extractUrls(text = '') {
+  return (String(text).match(LINK_REGEX_ALL) || []).map(normalizeUrl);
+}
+
+export function matchesWildcard(url, pattern) {
+  if (!pattern.includes('*')) return url === pattern;
+  const re = '^' + pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$';
+  return new RegExp(re).test(url);
+}
+
+// Retourne les liens NON autorisés d'un texte
+export function findForbiddenUrls(text, allowed = []) {
+  return extractUrls(text).filter(u => !allowed.some(a => matchesWildcard(u, a)));
+}
 
 // ─────────────────────────────────────────────
 //  Identifiants (gère @s.whatsapp.net ET @lid)
@@ -45,9 +79,11 @@ function participantIds(p) {
 export function getRoles(meta, senderIds, botIds) {
   const find = ids =>
     meta.participants.find(p => participantIds(p).some(x => ids.includes(x)));
+  const sender = find(senderIds);
   return {
-    isAdmin: Boolean(find(senderIds)?.admin),
-    isBotAdmin: Boolean(find(botIds)?.admin)
+    isAdmin: Boolean(sender?.admin),
+    isBotAdmin: Boolean(find(botIds)?.admin),
+    senderJid: sender?.id
   };
 }
 
@@ -123,11 +159,72 @@ function getText(m) {
 }
 
 // ─────────────────────────────────────────────
+//  Actions après suppression
+// ─────────────────────────────────────────────
+async function kickUser(sock, chat, jid) {
+  try {
+    await sock.groupParticipantsUpdate(chat, [jid], 'remove');
+    return true;
+  } catch (err) {
+    logger.error('GUARD', 'Expulsion impossible', err);
+    return false;
+  }
+}
+
+async function applyAntilinkAction(sock, m, cfg, senderJid) {
+  const action = cfg.antilinkAction || 'delete';
+  const limit = Number(cfg.antilinkWarnLimit) || 3;
+  const user = `@${normalizeId(senderJid)}`;
+  const mentions = [senderJid];
+  const say = lines =>
+    sock.sendMessage(m.chat, { text: formatBox('antilink', lines), mentions });
+
+  if (action === 'kick') {
+    const ok = await kickUser(sock, m.chat, senderJid);
+    return say([
+      `${toBoldSmallCaps('user')} : ${user}`,
+      `${toBoldSmallCaps('action')} : ${toBoldSmallCaps(ok ? 'expulse' : 'expulsion impossible')}`
+    ]);
+  }
+
+  if (action === 'warn') {
+    const warns = { ...(cfg.antilinkWarns || {}) };
+    const key = normalizeId(senderJid);
+    warns[key] = (warns[key] || 0) + 1;
+    const count = warns[key];
+
+    if (count >= limit) {
+      delete warns[key];
+      setGroupConfig(m.chat, 'antilinkWarns', warns);
+      const ok = await kickUser(sock, m.chat, senderJid);
+      return say([
+        `${toBoldSmallCaps('user')} : ${user}`,
+        `${toBoldSmallCaps('warn')} : ${count}/${limit}`,
+        `${toBoldSmallCaps('action')} : ${toBoldSmallCaps(ok ? 'expulse' : 'expulsion impossible')}`
+      ]);
+    }
+
+    setGroupConfig(m.chat, 'antilinkWarns', warns);
+    return say([
+      `${toBoldSmallCaps('user')} : ${user}`,
+      `${toBoldSmallCaps('warn')} : ${count}/${limit}`,
+      `${toBoldSmallCaps('action')} : ${toBoldSmallCaps('lien supprime')}`
+    ]);
+  }
+
+  // delete (par défaut)
+  return say([
+    `${toBoldSmallCaps('user')} : ${user}`,
+    `${toBoldSmallCaps('action')} : ${toBoldSmallCaps('lien supprime')}`
+  ]);
+}
+
+// ─────────────────────────────────────────────
 //  GARDE IMMÉDIAT : appelé en tout premier dans handleMessage
 //  Retourne true si le message a été traité (supprimé).
 // ─────────────────────────────────────────────
 export async function runGuards(sock, m, isOwner) {
-  if (!m.isGroup || m.fromMe || isOwner) return false;
+  if (!m.isGroup || m.fromMe) return false;
 
   const cfg = getGroupConfig(m.chat);
   if (!cfg.antilink && !cfg.antistatus) return false;
@@ -142,7 +239,9 @@ export async function runGuards(sock, m, isOwner) {
 
   let reason = null;
   if (cfg.antistatus && isStatusMentionMessage(m.message)) reason = 'antistatus';
-  else if (cfg.antilink && LINK_REGEX.test(getText(m))) reason = 'antilink';
+  else if (cfg.antilink && findForbiddenUrls(getText(m), cfg.antilinkAllowed || []).length) {
+    reason = 'antilink';
+  }
 
   // Pas de violation : on réchauffe le cache en arrière-plan pour la suite
   if (!reason) {
@@ -150,19 +249,27 @@ export async function runGuards(sock, m, isOwner) {
     return false;
   }
 
+  const senderIds = getSenderIds(m);
+
+  if (isOwner) {
+    logger.info('GUARD', `${reason} détecté mais l'expéditeur est le owner (épargné)`, { senderIds });
+    return false;
+  }
+
   const meta = await getMeta(sock, m.chat);
   if (!meta) return false;
 
-  const senderIds = getSenderIds(m);
   const botIds = getBotIds(sock);
-  const { isAdmin, isBotAdmin } = getRoles(meta, senderIds, botIds);
+  const { isAdmin, isBotAdmin, senderJid } = getRoles(meta, senderIds, botIds);
 
-  if (isAdmin) return false;
+  // Ligne de diagnostic : visible dans les logs à chaque violation détectée
+  logger.info('GUARD', `${reason} détecté`, { senderIds, isAdmin, isBotAdmin });
+
+  if (isAdmin) return false; // les admins sont épargnés
 
   if (!isBotAdmin) {
-    logger.info('GUARD', `${reason} détecté mais le bot n'est pas admin`, {
+    logger.info('GUARD', `${reason} : le bot n'est pas admin, suppression impossible`, {
       botIds,
-      senderIds,
       admins: meta.participants.filter(p => p.admin).map(p => p.id)
     });
     return false;
@@ -170,15 +277,20 @@ export async function runGuards(sock, m, isOwner) {
 
   // 1) Suppression IMMÉDIATE
   await sock.sendMessage(m.chat, { delete: m.key });
-  logger.info('GUARD', `${reason} déclenché`, { chat: m.chat, sender: m.sender });
+  logger.info('GUARD', `${reason} déclenché : message supprimé`, { chat: m.chat, sender: m.sender });
 
-  // 2) Avertissement
-  const action = reason === 'antilink' ? 'lien supprime' : 'mention statut supprimee';
-  const box = formatBox(reason, [
-    `${toBoldSmallCaps('user')} : @${normalizeId(m.sender)}`,
-    `${toBoldSmallCaps('action')} : ${toBoldSmallCaps(action)}`
-  ]);
-  await sock.sendMessage(m.chat, { text: box, mentions: [m.sender] });
+  // 2) Action configurée
+  const target = senderJid || m.sender;
+  if (reason === 'antilink') {
+    await applyAntilinkAction(sock, m, cfg, target);
+  } else {
+    const box = formatBox('antistatus', [
+      `${toBoldSmallCaps('user')} : @${normalizeId(target)}`,
+      `${toBoldSmallCaps('action')} : ${toBoldSmallCaps('mention statut supprimee')}`
+    ]);
+    await sock.sendMessage(m.chat, { text: box, mentions: [target] });
+  }
 
   return true;
-  }
+    }
+  
