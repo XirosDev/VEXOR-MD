@@ -6,7 +6,7 @@ export default {
   headerTitle: '𝐕𝐄𝐗𝐎𝐑-𝐌𝐃',
   edition: '𝗦𝗛𝗜𝗡𝗠𝗢𝗡 𝗕𝗘𝗡𝗜𝗠𝗔𝗥𝗨 𝗘𝗗𝗜𝗧𝗜𝗢𝗡',
   prefix: process.env.PREFIX || '.',
-  ownerNumber: process.env.OWNER_NUMBER || '22890283084', // Ton numéro sans le +
+  ownerNumber: process.env.OWNER_NUMBER || '22870421276', // Ton numéro sans le +
   ownerName: process.env.OWNER_NAME || '𝐋𝗢⃪᪵̑𝆇𝐑𝐃 ⃑🄱𝐄𝚴𝐈𝝡︭𝝖⃗𝗥𝗨 ❯❯̸⃞ ',
   mode: 'public', // 'public' ou 'private'
   
