@@ -78,7 +78,3 @@ async function startVexor() {
 }
 
 startVexor();
-
-// ---- fin du fichier (ne rien ecrire sous cette ligne) ----
-// ---- fin du f
-        ichier ----
